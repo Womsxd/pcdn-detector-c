@@ -13,7 +13,7 @@
 
 repo    = "https://github.com/Womsxd/pcdn-detector"
 mirror  = "https://cnb.cool/womsxd/pcdn-detector"
-commit  = "c710959b98197e7d58d66cd9429d5c36bcec2ad9"
-date    = "2026-10-28T21:32:58+08:00"
-version = "0.0.1-beta.2"
-subject = "bump version 0.0.1-beta.2"
+commit  = "cfaba61ecec27842c55bcd8e8707e09d74d082ae"
+date    = "2026-11-30T23:17:07+08:00"
+version = "0.0.1"
+subject = "bump version 0.0.1"
