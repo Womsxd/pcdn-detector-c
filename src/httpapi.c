@@ -642,13 +642,14 @@ static void handle_health(httpapi *a, const http_request *req, http_response *re
 static void handle_status(httpapi *a, const http_request *req, http_response *res)
 {
     (void)req;
-    int devices = 0, alerts = 0;
-    detector_counts(a->det, &devices, &alerts);
+    int devices = 0, alerts = 0, triggered_ports = 0;
+    detector_counts(a->det, &devices, &alerts, &triggered_ports);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "status", "ok");
     cJSON_AddNumberToObject(o, "uptime_seconds", (double)uptime_seconds());
     cJSON_AddNumberToObject(o, "tracked_devices", devices);
     cJSON_AddNumberToObject(o, "alerts", alerts);
+    cJSON_AddNumberToObject(o, "triggered_ports", triggered_ports);
     blocker *b = get_blocker(a);
     blocker_counts c;
     memset(&c, 0, sizeof(c));
@@ -684,6 +685,7 @@ static void handle_devices(httpapi *a, const http_request *req, http_response *r
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "tracked_devices", ov.tracked_devices);
     cJSON_AddNumberToObject(o, "alerts", ov.alerts);
+    cJSON_AddNumberToObject(o, "triggered_ports", ov.triggered_ports);
     cJSON_AddNumberToObject(o, "port_evictions", (double)ov.port_evictions);
     cJSON_AddNumberToObject(o, "port_drops", (double)ov.port_drops);
     cJSON *arr = cJSON_CreateArray();
@@ -1016,14 +1018,23 @@ static void handle_unban(httpapi *a, const http_request *req, http_response *res
     }
     char macbuf[128];
     snprintf(macbuf, sizeof(macbuf), "%s", jmac->valuestring);
+    uint16_t port_num = (uint16_t)jport->valuedouble;
     int removed = 0;
     char err[512] = {0};
-    blocker_force_unban(b, macbuf, (uint16_t)jport->valuedouble, p, &removed, err, sizeof(err));
+    blocker_force_unban(b, macbuf, port_num, p, &removed, err, sizeof(err));
     cJSON_Delete(root);
 
     if (err[0] && removed == 0) {
         json_error(res, 500, "解封失败：%s", err);
         return;
+    }
+    /* 手动解封同时结束检测层该端口当前轮次的告警会话：解封后若再次达到阈值，
+     * 会作为新的一次触发（累计触发端口数 +1）重新告警并重新封禁。 */
+    if (removed > 0 && a->det) {
+        pcdn_mac mac;
+        char perr[128];
+        if (mac_parse(macbuf, &mac, perr, sizeof(perr)))
+            detector_reset_alert(a->det, mac, port_num, p[0] == 't' ? 6 : 17);
     }
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "unbanned", removed);
@@ -1096,7 +1107,7 @@ static void handle_memory(httpapi *a, const http_request *req, http_response *re
         fclose(f);
     }
     int devices = 0, alerts = 0;
-    detector_counts(a->det, &devices, &alerts);
+    detector_counts(a->det, &devices, &alerts, NULL);
 
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "version", PCDN_BASE_VERSION "+" PCDN_GIT_HASH);

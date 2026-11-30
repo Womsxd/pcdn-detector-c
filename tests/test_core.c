@@ -142,7 +142,7 @@ static void test_detector_alerts(void)
     detector_peer_view_free(&dbg);
     detector_scan(d, t0 + 1000000000LL);
     int dev_dbg = 0, alerts_dbg = 0;
-    detector_counts(d, &dev_dbg, &alerts_dbg);
+    detector_counts(d, &dev_dbg, &alerts_dbg, NULL);
     CHECK(alerts_dbg == 2);
     CHECK(sc.starts == 1);
 
@@ -150,10 +150,12 @@ static void test_detector_alerts(void)
     CHECK(sc.ends == 1);
 
     detector_scan(d, t0 + 10000000000LL);
-    int devices = -1, alerts = -1;
-    detector_counts(d, &devices, &alerts);
+    int devices = -1, alerts = -1, triggered = -1;
+    detector_counts(d, &devices, &alerts, &triggered);
     CHECK(devices == 0);
     CHECK(alerts == 2);
+    /* 同一端口两轮告警（首次 + 持续期新增对端）只算一次触发。 */
+    CHECK(triggered == 1);
 
     detector_destroy(d);
 }
@@ -237,9 +239,81 @@ static void test_detector_session_restore(void)
     detector_scan(d2, t0 + 10000000000LL);
     CHECK(sc.ends == 1);
     int devices = 1, alerts = 0;
-    detector_counts(d2, &devices, &alerts);
+    detector_counts(d2, &devices, &alerts, NULL);
     CHECK(devices == 0);
     detector_destroy(d2);
+}
+
+/* 累计触发端口数：同一端口一轮告警只计一次（持续期内的多次告警不重复计数），
+ * 手动解封（detector_reset_alert）后再次触发才计为新的一次；不同端口独立计数。 */
+static void test_detector_triggered_ports(void)
+{
+    const char *mac_s = "aa:bb:cc:dd:ee:05";
+    int64_t base = 1700000000000000000LL;
+    detector *d = detector_create(3, 60000000000LL, 600000000000LL, NULL, false, false, 0, 0);
+    CHECK(d != NULL);
+
+    observation o1 = mk_obs(mac_s, 40000, "1.1.1.1", base);
+    observation o2 = mk_obs(mac_s, 40000, "2.2.2.2", base);
+    observation o3 = mk_obs(mac_s, 40000, "3.3.3.3", base);
+    detector_observe(d, &o1);
+    detector_observe(d, &o2);
+    detector_observe(d, &o3);
+    detector_scan(d, base);
+
+    int devices = 0, alerts = -1, ports = -1;
+    detector_counts(d, &devices, &alerts, &ports);
+    CHECK(alerts == 1);
+    CHECK(ports == 1);
+
+    detector_overview ov;
+    detector_overview_get(d, NULL, NULL, &ov);
+    CHECK(ov.triggered_ports == 1);
+    detector_overview_free(&ov);
+
+    /* 持续期内出现新对端：告警次数继续增长，触发端口数保持不变。 */
+    int64_t later = base + 5000000000LL;
+    observation o4 = mk_obs(mac_s, 40000, "4.4.4.4", later);
+    detector_observe(d, &o4);
+    detector_scan(d, later);
+    detector_counts(d, NULL, &alerts, &ports);
+    CHECK(alerts == 2);
+    CHECK(ports == 1);
+
+    /* 手动解封 -> 结束本轮；对端仍在窗口内，下一次扫描再次触发，计为新的一次。 */
+    detector_reset_alert(d, mac_of(mac_s), 40000, 17);
+    int64_t retrigger = later + 1000000000LL;
+    detector_scan(d, retrigger);
+    detector_counts(d, NULL, &alerts, &ports);
+    CHECK(alerts == 3);
+    CHECK(ports == 2);
+
+    /* 不同端口独立计数。 */
+    int64_t other = retrigger + 1000000000LL;
+    observation p1 = mk_obs(mac_s, 40001, "5.5.5.5", other);
+    observation p2 = mk_obs(mac_s, 40001, "6.6.6.6", other);
+    observation p3 = mk_obs(mac_s, 40001, "7.7.7.7", other);
+    detector_observe(d, &p1);
+    detector_observe(d, &p2);
+    detector_observe(d, &p3);
+    detector_scan(d, other);
+    detector_counts(d, NULL, NULL, &ports);
+    CHECK(ports == 3);
+
+    /* 解封后仍满足阈值：下一次扫描再次触发，触发端口数继续增长。 */
+    detector_reset_alert(d, mac_of(mac_s), 40001, 17);
+    detector_counts(d, NULL, NULL, &ports);
+    detector_scan(d, other + 1000000000LL);
+    detector_counts(d, NULL, NULL, &ports);
+    CHECK(ports == 4);
+
+    /* 解封后对端已滑出窗口（不再满足阈值）：保持静默，不产生新的触发。 */
+    detector_reset_alert(d, mac_of(mac_s), 40001, 17);
+    detector_scan(d, other + 61000000000LL);
+    detector_counts(d, NULL, NULL, &ports);
+    CHECK(ports == 4);
+
+    detector_destroy(d);
 }
 
 static void test_filter_reload_prunes(void)
@@ -595,6 +669,7 @@ int main(void)
     test_limit_bounds();
     test_filter();
     test_detector_alerts();
+    test_detector_triggered_ports();
     test_detector_limits();
     test_detector_session_restore();
     test_filter_reload_prunes();

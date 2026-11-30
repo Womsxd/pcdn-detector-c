@@ -197,6 +197,7 @@ int main(void)
     CHECK(status == 200);
     CHECK(strstr(body, "tracked_devices") != NULL);
     CHECK(strstr(body, "active_bans") != NULL);
+    CHECK(strstr(body, "\"triggered_ports\":0") != NULL);
 
     run_curl("-H 'Authorization: Bearer secret' http://127.0.0.1:18081/api/v1/devices", body,
              sizeof(body), headers, sizeof(headers), &status);
@@ -269,6 +270,7 @@ int main(void)
              sizeof(body), headers, sizeof(headers), &status);
     CHECK(status == 200);
     CHECK(strstr(body, "\"tracked_devices\":1") != NULL);
+    CHECK(strstr(body, "\"triggered_ports\":0") != NULL);
     CHECK(strstr(body, "\"port_evictions\":0") != NULL);
     CHECK(strstr(body, "\"devices\":[{\"mac\":\"aa:bb:cc:dd:ee:ff\"") != NULL);
     CHECK(strstr(body, "\"ipv4\":{\"ports\":2,\"banned\":0,\"udp\":{\"ports\":1,\"banned\":0},"

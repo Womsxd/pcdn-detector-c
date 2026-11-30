@@ -42,7 +42,17 @@ void detector_set_peer_limit(detector *d, int limit);
 void detector_set_max_ports(detector *d, int limit);
 void detector_set_filter(detector *d, device_filter *filter);
 
-void detector_counts(detector *d, int *devices, int *alerts);
+/* 结束某「设备 + 本地端口 + 协议」当前轮次的告警会话（地址族不参与匹配，
+ * 同一端口的 IPv4 / IPv6 会话一并重置），使其可以重新触发。
+ * 供手动解封后调用：解封后若该端口仍满足阈值，下一次 scan 会再次触发并计为
+ * 一次新的「累计触发端口数」。对端记录与流量累计不受影响。 */
+void detector_reset_alert(detector *d, pcdn_mac mac, uint16_t port, uint8_t proto);
+
+/* 计数（轻量，供 HTTP API /status 使用）：跟踪设备数、累计告警事件数与
+ * 累计触发端口数。告警事件数统计每次告警输出（首次触发 + 持续期内每批新增
+ * 对端），同一端口可多次计数；触发端口数按告警会话计数，同一端口在一轮
+ * 告警内只计一次。均可传 NULL 忽略。 */
+void detector_counts(detector *d, int *devices, int *alerts, int *triggered_ports);
 void detector_summary(detector *d);
 
 /* ---- HTTP API 快照 ---- */
@@ -67,9 +77,12 @@ typedef struct {
 typedef bool (*detector_banned_fn)(void *ctx, const char *mac, uint16_t port, uint8_t proto,
                                    bool v6);
 
+/* alerts 为累计告警事件数（同一端口可多次）；
+ * triggered_ports 为累计触发端口数（同一轮告警只计一次）。 */
 typedef struct {
     int tracked_devices;
     int alerts;
+    int triggered_ports;
     int64_t port_evictions;
     int64_t port_drops;
     detector_device_summary *devices;

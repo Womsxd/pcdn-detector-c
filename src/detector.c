@@ -85,7 +85,11 @@ struct detector {
     device_filter *filter;
     int64_t port_evictions;
     int64_t port_drops;
-    int alerts;
+    int alerts; /* 累计告警事件数：首次触发 + 持续期内每批新增对端各计一次 */
+    /* 累计触发端口数：按「设备 + 端口 + 协议 + 地址族」的告警会话计数，
+     * 每次进入告警（含解封后再次触发）只 +1，持续期内的多次「持续产生PCDN行为」
+     * 不重复计数。 */
+    int triggered_ports;
 };
 
 static _Thread_local size_t g_sort_keylen;
@@ -519,6 +523,8 @@ static void check_port(detector *d, device *dev, pcdn_mac mac, uint16_t port, ui
         if (ps->peers.count < d->threshold)
             return;
         ps->alert_start_ns = now_ns;
+        /* 累计触发端口数：一轮告警只计一次，持续期内的后续告警不重复计数。 */
+        d->triggered_ports++;
         size_t nkeys = 0;
         uint8_t(*keys)[16] = peer_keys(&ps->peers, &nkeys);
         char total[64];
@@ -858,22 +864,47 @@ void detector_scan(detector *d, int64_t now_ns)
     pthread_mutex_unlock(&d->mu);
 }
 
-void detector_counts(detector *d, int *devices, int *alerts)
+/* 清除某端口条目的告警状态（未处于告警中时什么也不做）。 */
+static void reset_port_alert(port_table *t, uint16_t port, uint8_t proto)
+{
+    port_entry *e = port_find(t, port, proto);
+    if (!e || e->stat->alert_start_ns == 0)
+        return;
+    e->stat->alert_start_ns = 0;
+    e->stat->reported_count = 0;
+    peer_clear_reported(&e->stat->peers);
+}
+
+void detector_reset_alert(detector *d, pcdn_mac mac, uint16_t port, uint8_t proto)
+{
+    pthread_mutex_lock(&d->mu);
+    device *dev = device_find(d, mac);
+    if (dev) {
+        reset_port_alert(&dev->v4, port, proto);
+        reset_port_alert(&dev->v6, port, proto);
+    }
+    pthread_mutex_unlock(&d->mu);
+}
+
+void detector_counts(detector *d, int *devices, int *alerts, int *triggered_ports)
 {
     pthread_mutex_lock(&d->mu);
     if (devices)
         *devices = HASH_COUNT(d->devices);
     if (alerts)
         *alerts = d->alerts;
+    if (triggered_ports)
+        *triggered_ports = d->triggered_ports;
     pthread_mutex_unlock(&d->mu);
 }
 
 void detector_summary(detector *d)
 {
     pthread_mutex_lock(&d->mu);
-    log_info("统计：当前跟踪设备 %d 个，累计告警 %d 次；端口上限提前过期 %" PRId64
+    log_info("统计：当前跟踪设备 %d 个，累计告警 %d 次，累计触发端口 %d 个；端口上限提前过期 %" PRId64
              " 个端口、丢弃 %" PRId64 " 个新端口报文",
-             HASH_COUNT(d->devices), d->alerts, d->port_evictions, d->port_drops);
+             HASH_COUNT(d->devices), d->alerts, d->triggered_ports, d->port_evictions,
+             d->port_drops);
     pthread_mutex_unlock(&d->mu);
 }
 
@@ -919,6 +950,7 @@ void detector_overview_get(detector *d, detector_banned_fn banned_fn, void *ctx,
     int ndev = HASH_COUNT(d->devices);
     out->tracked_devices = ndev;
     out->alerts = d->alerts;
+    out->triggered_ports = d->triggered_ports;
     out->port_evictions = d->port_evictions;
     out->port_drops = d->port_drops;
     size_t n = ndev > 0 ? (size_t)ndev : 0;
